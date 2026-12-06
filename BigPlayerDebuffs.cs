@@ -1,21 +1,12 @@
 ﻿using System;
-using System.Linq;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
-using System.Reflection;
-using FFXIVClientStructs.Attributes;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 
-using Dalamud.Hooking;
-using Dalamud.Logging;
-using Dalamud.Game;
-using Dalamud.Game.Gui;
-using Dalamud.Game.ClientState;
-using Dalamud.Game.ClientState.Conditions;
-using Dalamud.Game.Command;
+using Dalamud.Game.Addon.Lifecycle;
+using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Game.ClientState.Objects;
 using Dalamud.Game.ClientState.Objects.Types;
-using Dalamud.Data;
 
 namespace BigPlayerDebuffs
 {
@@ -32,37 +23,21 @@ namespace BigPlayerDebuffs
         {
             return (AtkUnitBase*)GameGui.GetAddonByName(name, index).Address;
         }
-        /*
-        public static T* GetUnitBase<T>(string name = null, int index = 1) where T : unmanaged
-        {
-            if (string.IsNullOrEmpty(name))
-            {
-                var attr = (AddonAttribute)typeof(T).GetCustomAttribute(typeof(AddonAttribute));
-                if (attr != null)
-                {
-                    name = attr.AddonIdentifiers.FirstOrDefault();
-                }
-            }
-
-            if (string.IsNullOrEmpty(name)) return null;
-
-            return (T*)GameGui.GetAddonByName(name, index);
-        }*/
     }
 
     public class BigPlayerDebuffs: IDalamudPlugin {
         public string Name => "BigPlayerDebuffs";
 
+        // 兩個狀態欄視窗重建後節點回到 ULD 預設值，快取要跟著作廢，否則個數沒變就不會重套。
+        private static readonly string[] TargetStatusAddons = ["_TargetInfo", "_TargetInfoBuffDebuff"];
+
         public static IDalamudPluginInterface PluginInterface { get; private set; }
-        public static IClientState ClientState { get; private set; }
         public static ITargetManager TargetManager{ get; private set; }
         public static IFramework Framework { get; private set; }
-        public static IGameGui GameGui { get; private set; }
         public static ICommandManager CommandManager { get; private set; }
         public static IObjectTable Objects { get; private set; }
-        public static ISigScanner SigScanner { get; private set; }
-        public static IDataManager DataManager { get; private set; }
         public static IPluginLog PluginLog { get; private set; }
+        public static IAddonLifecycle AddonLifecycle { get; private set; }
 
         public BigPlayerDebuffsConfig PluginConfig { get; private set; }
 
@@ -75,24 +50,22 @@ namespace BigPlayerDebuffs
 
         public BigPlayerDebuffs(
                 IDalamudPluginInterface pluginInterface,
-                IClientState clientState,
                 ICommandManager commandManager,
                 IFramework framework,
                 IObjectTable objects,
                 IGameGui gameGui,
-                ISigScanner sigScanner,
-                IDataManager dataManager,
-                ITargetManager targets
+                ITargetManager targets,
+                IPluginLog pluginLog,
+                IAddonLifecycle addonLifecycle
             )
         {
             PluginInterface = pluginInterface;
-            ClientState = clientState;
             Framework = framework;
             CommandManager = commandManager;
             Objects = objects;
-            SigScanner = sigScanner;
-            DataManager = dataManager;
             TargetManager = targets;
+            PluginLog = pluginLog;
+            AddonLifecycle = addonLifecycle;
 
             this.common = new Common(pluginInterface, gameGui);
 
@@ -100,28 +73,11 @@ namespace BigPlayerDebuffs
             this.PluginConfig = (BigPlayerDebuffsConfig)pluginInterface.GetPluginConfig() ?? new BigPlayerDebuffsConfig();
             this.PluginConfig.Init(this, pluginInterface);
 
-            // Upgrade if config is too old
-            //try
-            //{
-            //    Config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
-            //}
-            //catch (Exception e)
-            //{
-            //    PluginLog.LogError("Error loading config", e);
-            //    Config = new Configuration();
-            //    Config.Save();
-            //}
-            //if (Config.Version == 0)
-            //{
-            //    PluginLog.Log("Old config version found");
-            //    Config = new Configuration();
-            //    Config.Save();
-            //}
-
             PluginInterface.UiBuilder.Draw += this.BuildUI;
             PluginInterface.UiBuilder.OpenConfigUi += this.OnOpenConfig;
             // Adds another button that is doing the same but for the main ui of the plugin
             PluginInterface.UiBuilder.OpenMainUi += this.OnOpenConfig;
+            AddonLifecycle.RegisterListener(AddonEvent.PostSetup, TargetStatusAddons, this.OnTargetStatusAddonSetup);
             Framework.Update += FrameworkOnUpdate;
             SetupCommands();
 
@@ -134,40 +90,28 @@ namespace BigPlayerDebuffs
             UpdateTargetStatus();
         }
 
+        // 只作廢快取、不碰節點：下一次 FrameworkOnUpdate 會照目前的個數重套。
+        private void OnTargetStatusAddonSetup(AddonEvent type, AddonArgs args)
+        {
+            curDebuffs = -1;
+            curSecondRowOffset = -1;
+        }
+
 
         public void Dispose() {
             PluginInterface.UiBuilder.Draw -= this.BuildUI;
             PluginInterface.UiBuilder.OpenConfigUi -= OnOpenConfig;
+            PluginInterface.UiBuilder.OpenMainUi -= OnOpenConfig;
+            AddonLifecycle.UnregisterListener(AddonEvent.PostSetup, TargetStatusAddons, this.OnTargetStatusAddonSetup);
 
             Framework.Update -= FrameworkOnUpdate;
 
             ResetTargetStatus();
 
             PluginInterface = null;
-            //Config = null;
 
             RemoveCommands();
         }
-
-        //public void Initialize(DalamudPluginInterface pluginInterface) {
-        //    this.PluginInterface = pluginInterface;
-        //    this.PluginConfig = (BigPlayerDebuffsConfig) pluginInterface.GetPluginConfig() ?? new BigPlayerDebuffsConfig();
-        //    this.PluginConfig.Init(this, pluginInterface);
-
-        //    this.common = new Common(pluginInterface);
-
-
-        //    PluginInterface.UiBuilder.OnOpenConfigUi += (sender, args) => {
-        //        this.drawConfigWindow = true;
-        //    };
-
-        //    PluginInterface.UiBuilder.OnBuildUi += this.BuildUI;
-
-
-        //    PluginInterface.Framework.OnUpdateEvent += FrameworkOnUpdate;
-
-        //    SetupCommands();
-        //}
 
         private void FrameworkOnUpdate(IFramework framework)
         {
@@ -187,31 +131,23 @@ namespace BigPlayerDebuffs
 
         private unsafe void UpdateTargetStatus()
         {
-            
-            //var targetGameObject = TargetManager.Target;
             if (TargetManager.Target is IBattleChara target)
             {
-                 
                 var playerAuras = 0;
-
-                //PluginLog.Log($"StatusEffects.Length {target.StatusEffects.Length}"); // Always 30
 
                 var localPlayerId = Objects.LocalPlayer?.GameObjectId;
                 // 清單每取一次、索引子每取一格都會配一個包裝；這裡只取一次清單、每格只讀當幀的位址。
+                // 有效格數由遊戲決定（30 或 60，也可能更少），只數有效的那幾格。
                 var statusList = target.StatusList;
-                for (var i = 0; i < 30; i++)
+                var statusCount = Math.Min(statusList.Length, 60);
+                for (var i = 0; i < statusCount; i++)
                 {
                     var statusAddress = statusList.GetStatusAddress(i);
-                    // 索引子在這一格回 null、原本緊接著擲 NRE＝這一幀不動任何節點。
-                    if (statusAddress == nint.Zero) return;
+                    if (statusAddress == nint.Zero) break;
                     if (((FFXIVClientStructs.FFXIV.Client.Game.Status*)statusAddress)->SourceObject.ObjectId == localPlayerId) playerAuras++;
                 }
 
-                //PluginLog.Log($"Player Auras old:{this.curDebuffs} new: {playerAuras}");
-
                 if (this.curDebuffs != playerAuras) {
-
-                    //PluginLog.Log($"Updating...");
 
                     var playerScale = this.PluginConfig.bScale;
 
@@ -335,12 +271,13 @@ namespace BigPlayerDebuffs
                 node->Y = 0;
                 node->DrawFlags |= 0x1;
             }
-            for (var i = 17; i >= 2; i--)
+            // 第二列的範圍必須和 UpdateTargetStatus 一致；多一格就會蓋到第一列最後一個圖示。
+            for (var i = 16; i >= 2; i--)
             {
                 targetInfoStatusUnitBase->UldManager.NodeList[i]->Y = 41;
                 targetInfoStatusUnitBase->UldManager.NodeList[i]->DrawFlags |= 0x1;
             }
-            for (var i = 18; i >= 3; i--)
+            for (var i = 17; i >= 3; i--)
             {
                 targetInfoUnitBase->UldManager.NodeList[i]->Y = 41;
                 targetInfoUnitBase->UldManager.NodeList[i]->DrawFlags |= 0x1;

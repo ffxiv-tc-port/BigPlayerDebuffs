@@ -2,28 +2,16 @@
 using Dalamud.Plugin;
 using Dalamud.Bindings.ImGui;
 using System;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.Numerics;
-using Dalamud.Game.Text;
 
 namespace BigPlayerDebuffs
 {
-    public class RouletteConfig {
-        public bool Enabled;
-        public bool Tank;
-        public bool Healer;
-        public bool DPS;
-    }
-
     public class BigPlayerDebuffsConfig : IPluginConfiguration {
         [NonSerialized]
         private IDalamudPluginInterface pluginInterface;
 
         [NonSerialized]
         private BigPlayerDebuffs plugin;
-
-        //[NonSerialized] private bool showWebhookWindow;
 
         public int Version { get; set; }
 
@@ -43,23 +31,23 @@ namespace BigPlayerDebuffs
         public bool DrawConfigUI() {
             var drawConfig = true;
 
-            var scale = ImGui.GetIO().FontGlobalScale;
+            // 裸 ImGui 視窗：尺寸以字級為準（GetFontSize 已含 GlobalScale）。
+            var unit = ImGui.GetFontSize() / 16f;
 
-            var modified = false;
-
-            ImGui.SetNextWindowSize(new Vector2(500 * scale, 350), ImGuiCond.FirstUseEver);
-            ImGui.SetNextWindowSizeConstraints(new Vector2(500 * scale, 350), new Vector2(560 * scale, 650));
+            ImGui.SetNextWindowSize(new Vector2(500, 350) * unit, ImGuiCond.FirstUseEver);
+            ImGui.SetNextWindowSizeConstraints(new Vector2(500, 350) * unit, new Vector2(560, 650) * unit);
             ImGui.Begin($"{plugin.Name} 設定", ref drawConfig, ImGuiWindowFlags.NoCollapse);
 
-            modified |= ImGui.SliderFloat("自己施加的強化狀態／弱化狀態圖示縮放", ref bScale, 1.0F, 4.0F);
+            // 拖動中只即時套用，放開（或 Ctrl＋點輸入完）才存檔一次；兩者都等 End 之後才做，擲例外也不會跳過 End。
+            var changed = ImGui.SliderFloat("自己施加的強化狀態／弱化狀態圖示縮放", ref bScale, 1.0F, 4.0F, flags: ImGuiSliderFlags.AlwaysClamp);
+            var editFinished = ImGui.IsItemDeactivatedAfterEdit();
 
             ImGui.End();
 
-
-            if (modified)
-            {
+            if (editFinished)
                 Save();
-            }
+            else if (changed)
+                plugin.InvalidateState();
 
             return drawConfig;
         }
